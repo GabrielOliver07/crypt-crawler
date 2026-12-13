@@ -1,0 +1,1872 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Crypt Crawler — Herói, Dash, Minimapa e Chefão</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      background: #080a0f;
+      color: #e2e8f0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      gap: 10px;
+      padding: 12px;
+    }
+
+    .hud-top {
+      width: 800px;
+      max-width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      font-size: 14px;
+      color: #94a3b8;
+    }
+
+    .hud-top strong {
+      color: #f8fafc;
+    }
+
+    .hud-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .btn-shop {
+      background: #1e293b;
+      color: #f8fafc;
+      border: 1px solid #475569;
+      border-radius: 6px;
+      padding: 6px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+
+    .btn-shop:hover {
+      background: #334155;
+      border-color: #38bdf8;
+    }
+
+    canvas {
+      display: block;
+      max-width: 100%;
+      height: auto;
+      border: 2px solid #273244;
+      border-radius: 10px;
+      background: #11151f;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.85);
+    }
+
+    .controls-hint {
+      font-size: 12.5px;
+      color: #64748b;
+      text-align: center;
+      line-height: 1.5;
+    }
+
+    kbd {
+      background: #1e293b;
+      color: #e2e8f0;
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid #334155;
+      font-size: 11.5px;
+    }
+  </style>
+</head>
+<body>
+  <div class="hud-top">
+    <div><strong>CRYPT CRAWLER</strong> — Crônicas da Masmorra</div>
+    <div class="hud-actions">
+      <div id="hud-stats">Nível: 1 | Abates: 0 | Moedas: 0</div>
+      <button type="button" class="btn-shop" id="btn-toggle-shop">Loja (B)</button>
+    </div>
+  </div>
+
+  <canvas id="game" width="800" height="600" tabindex="0"></canvas>
+
+  <div class="controls-hint">
+    Mover: <kbd>WASD</kbd> / <kbd>Setas</kbd> · Espada: <kbd>Espaço</kbd> · Dash: <kbd>Q</kbd> / <kbd>K</kbd> · Poder em Área: <kbd>E</kbd> / <kbd>Shift</kbd> · Loja: <kbd>B</kbd> · Reiniciar: <kbd>R</kbd>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. CONFIGURAÇÃO DO CANVAS, ENTRADAS E ESTADO GERAL
+    // =========================================================================
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const hudStats = document.getElementById('hud-stats');
+    const btnToggleShop = document.getElementById('btn-toggle-shop');
+
+    const keys = {};
+    const blockedKeys = ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+
+    const gameState = {
+      kills: 0,
+      coins: 0,
+      difficultyLevel: 1,
+      nextBossKillTarget: 12, // A cada 12 abates surge um chefão + minions
+      bossesDefeated: 0,
+
+      isGameOver: false,
+      isShopOpen: false,
+      spawnTimer: 0,
+      spawnInterval: 1.7,
+
+      shakeTimer: 0,
+      shakeIntensity: 0,
+      shockwaves: [],
+      dashGhosts: [],
+
+      bannerText: '',
+      bannerTimer: 0,
+
+      shopButtons: [],
+      retryButton: null,
+      shopFeedback: '',
+      shopFeedbackTimer: 0
+    };
+
+    const shopUpgrades = [
+      {
+        id: 'heal',
+        keyHint: '1',
+        name: 'Poção de Cura',
+        desc: 'Recupera +40 de HP na hora.',
+        cost: 20
+      },
+      {
+        id: 'sword',
+        keyHint: '2',
+        name: 'Lâmina Rúnica',
+        desc: '+15 de dano na espada.',
+        cost: 35
+      },
+      {
+        id: 'mana',
+        keyHint: '3',
+        name: 'Foco Arcano',
+        desc: '+25 MP máx e +4/s de regen.',
+        cost: 40
+      },
+      {
+        id: 'nova',
+        keyHint: '4',
+        name: 'Onda & Agilidade',
+        desc: '+28 raio do poder e dash mais rápido.',
+        cost: 45
+      }
+    ];
+
+    function showBanner(text, duration = 2.6) {
+      gameState.bannerText = text;
+      gameState.bannerTimer = duration;
+    }
+
+    function setShopFeedback(message) {
+      gameState.shopFeedback = message;
+      gameState.shopFeedbackTimer = 1.6;
+    }
+
+    function toggleShop() {
+      if (gameState.isGameOver) return;
+      gameState.isShopOpen = !gameState.isShopOpen;
+      gameState.shopFeedback = '';
+      gameState.shopFeedbackTimer = 0;
+
+      for (const code in keys) {
+        keys[code] = false;
+      }
+    }
+
+    btnToggleShop.addEventListener('click', (event) => {
+      event.stopPropagation();
+      toggleShop();
+    });
+
+    window.addEventListener('keydown', (event) => {
+      if (blockedKeys.includes(event.code)) {
+        event.preventDefault();
+      }
+      const alreadyPressed = Boolean(keys[event.code]);
+      keys[event.code] = true;
+
+      if (event.code === 'KeyB' && !alreadyPressed) {
+        toggleShop();
+        return;
+      }
+
+      if (gameState.isShopOpen && !alreadyPressed) {
+        if (event.code === 'Digit1' || event.code === 'Numpad1') buyUpgrade(shopUpgrades[0]);
+        if (event.code === 'Digit2' || event.code === 'Numpad2') buyUpgrade(shopUpgrades[1]);
+        if (event.code === 'Digit3' || event.code === 'Numpad3') buyUpgrade(shopUpgrades[2]);
+        if (event.code === 'Digit4' || event.code === 'Numpad4') buyUpgrade(shopUpgrades[3]);
+        if (event.code === 'Escape') toggleShop();
+        return;
+      }
+
+      if (event.code === 'KeyR' && !alreadyPressed && gameState.isGameOver) {
+        resetGame();
+        return;
+      }
+
+      if (!alreadyPressed && !gameState.isGameOver && !gameState.isShopOpen) {
+        if (event.code === 'KeyE' || event.code === 'ShiftLeft' || event.code === 'ShiftRight') {
+          player.castSpecialPower();
+        }
+        if (event.code === 'KeyQ' || event.code === 'KeyK') {
+          player.triggerDash();
+        }
+      }
+    });
+
+    window.addEventListener('keyup', (event) => {
+      keys[event.code] = false;
+    });
+
+    window.addEventListener('blur', () => {
+      for (const code in keys) {
+        keys[code] = false;
+      }
+    });
+
+    function getCanvasCoordinates(event) {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return { x: 0, y: 0 };
+      const x = ((event.clientX - rect.left) / rect.width) * canvas.width;
+      const y = ((event.clientY - rect.top) / rect.height) * canvas.height;
+      return { x, y };
+    }
+
+    canvas.addEventListener('click', (event) => {
+      const { x: clickX, y: clickY } = getCanvasCoordinates(event);
+
+      if (gameState.isGameOver && gameState.retryButton) {
+        const b = gameState.retryButton;
+        if (clickX >= b.x && clickX <= b.x + b.w && clickY >= b.y && clickY <= b.y + b.h) {
+          resetGame();
+        }
+        return;
+      }
+
+      if (gameState.isShopOpen) {
+        for (const btn of gameState.shopButtons) {
+          if (clickX >= btn.x && clickX <= btn.x + btn.w && clickY >= btn.y && clickY <= btn.y + btn.h) {
+            buyUpgrade(btn.upgrade);
+            break;
+          }
+        }
+      }
+    });
+
+    function triggerScreenShake(intensity = 6, duration = 0.14) {
+      gameState.shakeIntensity = Math.max(gameState.shakeIntensity, intensity);
+      gameState.shakeTimer = Math.max(gameState.shakeTimer, duration);
+    }
+
+    function normalizeAngle(angle) {
+      while (angle > Math.PI) angle -= Math.PI * 2;
+      while (angle < -Math.PI) angle += Math.PI * 2;
+      return angle;
+    }
+
+    // =========================================================================
+    // 2. PARTÍCULAS, CRISTAIS DE CURA, RASTRO DO DASH E ONDA ARCANA
+    // =========================================================================
+    const particles = [];
+    const healCrystals = [];
+
+    class Particle {
+      constructor(x, y, vx, vy, size, color, life) {
+        this.x = x;
+        this.y = y;
+        this.vx = vx;
+        this.vy = vy;
+        this.size = size;
+        this.initialSize = size;
+        this.color = color;
+        this.life = life;
+        this.maxLife = life;
+      }
+
+      update(dt) {
+        this.x += this.vx * dt;
+        this.y += this.vy * dt;
+
+        const damping = Math.pow(0.02, dt);
+        this.vx *= damping;
+        this.vy *= damping;
+
+        this.life -= dt;
+        const ratio = Math.max(0, this.life / this.maxLife);
+        this.size = this.initialSize * ratio;
+      }
+
+      draw(context) {
+        if (this.life <= 0 || this.size <= 0.2) return;
+
+        const alpha = Math.max(0, this.life / this.maxLife);
+        context.save();
+        context.globalAlpha = alpha;
+        context.fillStyle = this.color;
+        context.fillRect(this.x - this.size / 2, this.y - this.size / 2, this.size, this.size);
+        context.restore();
+      }
+    }
+
+    function spawnParticles(x, y, count, colors, minSpeed = 50, maxSpeed = 210, minLife = 0.25, maxLife = 0.6) {
+      for (let i = 0; i < count; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = minSpeed + Math.random() * (maxSpeed - minSpeed);
+        const vx = Math.cos(angle) * speed;
+        const vy = Math.sin(angle) * speed;
+        const size = 3 + Math.random() * 4.5;
+        const color = colors[Math.floor(Math.random() * colors.length)];
+        const life = minLife + Math.random() * (maxLife - minLife);
+
+        particles.push(new Particle(x, y, vx, vy, size, color, life));
+      }
+    }
+
+    class DashGhost {
+      constructor(x, y, angle) {
+        this.x = x;
+        this.y = y;
+        this.angle = angle;
+        this.life = 0.22;
+        this.maxLife = 0.22;
+      }
+
+      update(dt) {
+        this.life -= dt;
+      }
+
+      draw(context) {
+        if (this.life <= 0) return;
+        const alpha = (this.life / this.maxLife) * 0.45;
+        context.save();
+        context.translate(this.x, this.y);
+        context.rotate(this.angle);
+        context.fillStyle = `rgba(56, 189, 248, ${alpha})`;
+        context.beginPath();
+        context.ellipse(0, 0, 14, 18, 0, 0, Math.PI * 2);
+        context.fill();
+        context.restore();
+      }
+    }
+
+    class HealCrystal {
+      constructor(x, y, healAmount = 22) {
+        this.x = x;
+        this.y = y;
+        this.radius = 9;
+        this.healAmount = healAmount;
+        this.age = 0;
+        this.lifetime = 15;
+      }
+
+      update(dt) {
+        this.age += dt;
+      }
+
+      isExpired() {
+        return this.age >= this.lifetime;
+      }
+
+      draw(context) {
+        const bobOffset = Math.sin(this.age * 5) * 3;
+        const drawY = this.y + bobOffset;
+
+        const timeLeft = this.lifetime - this.age;
+        if (timeLeft < 3 && Math.floor(timeLeft * 10) % 2 === 0) {
+          return;
+        }
+
+        context.save();
+        context.translate(this.x, drawY);
+
+        context.beginPath();
+        context.arc(0, 0, this.radius + 5, 0, Math.PI * 2);
+        context.fillStyle = 'rgba(74, 222, 128, 0.16)';
+        context.fill();
+
+        context.beginPath();
+        context.moveTo(0, -this.radius);
+        context.lineTo(this.radius * 0.75, 0);
+        context.lineTo(0, this.radius);
+        context.lineTo(-this.radius * 0.75, 0);
+        context.closePath();
+
+        context.fillStyle = '#4ade80';
+        context.fill();
+        context.lineWidth = 2;
+        context.strokeStyle = '#dcfce7';
+        context.stroke();
+
+        context.restore();
+      }
+    }
+
+    class Shockwave {
+      constructor(x, y, maxRadius) {
+        this.x = x;
+        this.y = y;
+        this.maxRadius = maxRadius;
+        this.radius = 16;
+        this.life = 0.36;
+        this.maxLife = 0.36;
+      }
+
+      update(dt) {
+        this.life -= dt;
+        const progress = 1 - Math.max(0, this.life / this.maxLife);
+        const eased = 1 - Math.pow(1 - progress, 3);
+        this.radius = 16 + (this.maxRadius - 16) * eased;
+      }
+
+      draw(context) {
+        if (this.life <= 0) return;
+        const alpha = Math.max(0, this.life / this.maxLife);
+
+        context.save();
+        context.beginPath();
+        context.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+        context.fillStyle = `rgba(168, 85, 247, ${alpha * 0.15})`;
+        context.fill();
+
+        context.lineWidth = 6 * alpha + 1;
+        context.strokeStyle = `rgba(192, 132, 252, ${alpha})`;
+        context.stroke();
+
+        context.beginPath();
+        context.arc(this.x, this.y, this.radius * 0.72, 0, Math.PI * 2);
+        context.lineWidth = 2.5 * alpha;
+        context.strokeStyle = `rgba(56, 189, 248, ${alpha * 0.85})`;
+        context.stroke();
+        context.restore();
+      }
+    }
+
+    // =========================================================================
+    // 3. HEROIZINHO PROCEDURAL (CORPO, CAPA, ESCUDO, ESPADA DETALHADA E DASH)
+    // =========================================================================
+    const player = {
+      x: canvas.width / 2,
+      y: canvas.height / 2,
+      radius: 17,
+      speed: 235,
+      angle: 0,
+      walkCycle: 0,
+      isMoving: false,
+
+      hp: 100,
+      maxHp: 100,
+
+      mana: 100,
+      maxMana: 100,
+      manaRegen: 8,
+      specialCost: 40,
+      specialRadius: 148,
+      specialDamage: 65,
+      specialCooldown: 0,
+
+      // Dash / Esquiva
+      isDashing: false,
+      dashTimer: 0,
+      dashDuration: 0.16,
+      dashCooldown: 0,
+      dashCooldownTime: 1.15,
+      dashSpeed: 640,
+      dashDirX: 1,
+      dashDirY: 0,
+      dashGhostTimer: 0,
+
+      knockbackVx: 0,
+      knockbackVy: 0,
+
+      // Espada
+      isAttacking: false,
+      attackTimer: 0,
+      attackDuration: 0.16,
+      attackCooldown: 0,
+      cooldownTime: 0.26,
+      attackRange: 68,
+      attackArc: 1.3,
+      attackDamage: 35,
+      hitEnemiesThisSwing: new Set(),
+
+      invulnTimer: 0,
+
+      reset() {
+        this.x = canvas.width / 2;
+        this.y = canvas.height / 2;
+        this.angle = 0;
+        this.walkCycle = 0;
+        this.isMoving = false;
+        this.hp = this.maxHp;
+        this.mana = this.maxMana;
+        this.specialCooldown = 0;
+        this.isDashing = false;
+        this.dashTimer = 0;
+        this.dashCooldown = 0;
+        this.knockbackVx = 0;
+        this.knockbackVy = 0;
+        this.isAttacking = false;
+        this.attackTimer = 0;
+        this.attackCooldown = 0;
+        this.hitEnemiesThisSwing.clear();
+        this.invulnTimer = 0;
+      },
+
+      triggerDash() {
+        if (this.isDashing || this.dashCooldown > 0) return;
+
+        let dx = 0;
+        let dy = 0;
+        if (keys['KeyW'] || keys['ArrowUp']) dy -= 1;
+        if (keys['KeyS'] || keys['ArrowDown']) dy += 1;
+        if (keys['KeyA'] || keys['ArrowLeft']) dx -= 1;
+        if (keys['KeyD'] || keys['ArrowRight']) dx += 1;
+
+        if (dx !== 0 || dy !== 0) {
+          const len = Math.hypot(dx, dy);
+          this.dashDirX = dx / len;
+          this.dashDirY = dy / len;
+          this.angle = Math.atan2(this.dashDirY, this.dashDirX);
+        } else {
+          this.dashDirX = Math.cos(this.angle);
+          this.dashDirY = Math.sin(this.angle);
+        }
+
+        this.isDashing = true;
+        this.dashTimer = this.dashDuration;
+        this.dashCooldown = this.dashCooldownTime;
+        this.dashGhostTimer = 0;
+        this.invulnTimer = Math.max(this.invulnTimer, this.dashDuration + 0.06);
+
+        spawnParticles(this.x, this.y, 10, ['#38bdf8', '#bae6fd', '#ffffff'], 50, 160, 0.15, 0.32);
+      },
+
+      update(dt) {
+        if (this.dashCooldown > 0) {
+          this.dashCooldown = Math.max(0, this.dashCooldown - dt);
+        }
+
+        if (this.isDashing) {
+          this.x += this.dashDirX * this.dashSpeed * dt;
+          this.y += this.dashDirY * this.dashSpeed * dt;
+          this.dashTimer -= dt;
+          this.dashGhostTimer -= dt;
+
+          if (this.dashGhostTimer <= 0) {
+            gameState.dashGhosts.push(new DashGhost(this.x, this.y, this.angle));
+            this.dashGhostTimer = 0.035;
+          }
+
+          if (this.dashTimer <= 0) {
+            this.isDashing = false;
+          }
+        } else {
+          this.handleMovement(dt);
+          this.applyKnockback(dt);
+        }
+
+        this.handleAttack(dt);
+        this.collectHealCrystals();
+        this.clampToArena();
+
+        if (this.mana < this.maxMana) {
+          this.mana = Math.min(this.maxMana, this.mana + this.manaRegen * dt);
+        }
+
+        if (this.specialCooldown > 0) {
+          this.specialCooldown = Math.max(0, this.specialCooldown - dt);
+        }
+
+        if (this.invulnTimer > 0) {
+          this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+        }
+      },
+
+      handleMovement(dt) {
+        let dx = 0;
+        let dy = 0;
+
+        if (keys['KeyW'] || keys['ArrowUp']) dy -= 1;
+        if (keys['KeyS'] || keys['ArrowDown']) dy += 1;
+        if (keys['KeyA'] || keys['ArrowLeft']) dx -= 1;
+        if (keys['KeyD'] || keys['ArrowRight']) dx += 1;
+
+        if (dx !== 0 || dy !== 0) {
+          const length = Math.hypot(dx, dy);
+          const nx = dx / length;
+          const ny = dy / length;
+
+          this.x += nx * this.speed * dt;
+          this.y += ny * this.speed * dt;
+          this.angle = Math.atan2(ny, nx);
+          this.walkCycle += dt * 14;
+          this.isMoving = true;
+        } else {
+          this.isMoving = false;
+        }
+      },
+
+      applyKnockback(dt) {
+        this.x += this.knockbackVx * dt;
+        this.y += this.knockbackVy * dt;
+
+        const damping = Math.pow(0.001, dt);
+        this.knockbackVx *= damping;
+        this.knockbackVy *= damping;
+      },
+
+      handleAttack(dt) {
+        if (this.attackCooldown > 0) {
+          this.attackCooldown = Math.max(0, this.attackCooldown - dt);
+        }
+
+        if (keys['Space'] && !this.isAttacking && this.attackCooldown <= 0) {
+          this.isAttacking = true;
+          this.attackTimer = this.attackDuration;
+          this.attackCooldown = this.cooldownTime;
+          this.hitEnemiesThisSwing.clear();
+        }
+
+        if (this.isAttacking) {
+          this.checkSwordHits();
+          this.attackTimer -= dt;
+          if (this.attackTimer <= 0) {
+            this.isAttacking = false;
+            this.attackTimer = 0;
+          }
+        }
+      },
+
+      checkSwordHits() {
+        for (const enemy of enemies) {
+          if (this.hitEnemiesThisSwing.has(enemy)) continue;
+
+          const dx = enemy.x - this.x;
+          const dy = enemy.y - this.y;
+          const distance = Math.hypot(dx, dy);
+
+          if (distance <= this.attackRange + enemy.radius) {
+            const angleToEnemy = Math.atan2(dy, dx);
+            const angleDiff = Math.abs(normalizeAngle(angleToEnemy - this.angle));
+
+            if (angleDiff <= this.attackArc / 2) {
+              this.hitEnemiesThisSwing.add(enemy);
+              this.mana = Math.min(this.maxMana, this.mana + 5);
+              const kbForce = enemy.type === 'boss' ? 140 : 470;
+              enemy.takeDamage(this.attackDamage, this.x, this.y, kbForce);
+            }
+          }
+        }
+      },
+
+      castSpecialPower() {
+        if (this.specialCooldown > 0 || this.mana < this.specialCost) return;
+
+        this.mana -= this.specialCost;
+        this.specialCooldown = 0.45;
+
+        gameState.shockwaves.push(new Shockwave(this.x, this.y, this.specialRadius));
+        spawnParticles(
+          this.x,
+          this.y,
+          28,
+          ['#c084fc', '#a855f7', '#38bdf8', '#ffffff'],
+          100,
+          310,
+          0.25,
+          0.65
+        );
+        triggerScreenShake(10, 0.2);
+
+        for (const enemy of enemies) {
+          const dx = enemy.x - this.x;
+          const dy = enemy.y - this.y;
+          const dist = Math.hypot(dx, dy);
+
+          if (dist <= this.specialRadius + enemy.radius) {
+            const kbForce = enemy.type === 'boss' ? 210 : 620;
+            enemy.takeDamage(this.specialDamage, this.x, this.y, kbForce);
+          }
+        }
+      },
+
+      collectHealCrystals() {
+        if (this.hp >= this.maxHp) return;
+
+        for (let i = healCrystals.length - 1; i >= 0; i--) {
+          const crystal = healCrystals[i];
+          const dist = Math.hypot(this.x - crystal.x, this.y - crystal.y);
+
+          if (dist <= this.radius + crystal.radius + 6) {
+            this.hp = Math.min(this.maxHp, this.hp + crystal.healAmount);
+            spawnParticles(crystal.x, crystal.y, 12, ['#4ade80', '#86efac', '#ffffff'], 40, 150, 0.25, 0.5);
+            healCrystals.splice(i, 1);
+          }
+        }
+      },
+
+      takeDamage(amount, sourceX, sourceY) {
+        if (this.invulnTimer > 0 || this.isDashing || gameState.isGameOver) return;
+
+        this.hp = Math.max(0, this.hp - amount);
+        this.invulnTimer = 0.8;
+
+        const pushAngle = Math.atan2(this.y - sourceY, this.x - sourceX);
+        this.knockbackVx = Math.cos(pushAngle) * 340;
+        this.knockbackVy = Math.sin(pushAngle) * 340;
+
+        spawnParticles(this.x, this.y, 10, ['#f87171', '#ef4444', '#ffffff'], 70, 200, 0.2, 0.45);
+        triggerScreenShake(8, 0.18);
+
+        if (this.hp <= 0) {
+          gameState.isGameOver = true;
+          gameState.isShopOpen = false;
+        }
+      },
+
+      clampToArena() {
+        const minX = this.radius + 16;
+        const maxX = canvas.width - this.radius - 16;
+        const minY = this.radius + 16;
+        const maxY = canvas.height - this.radius - 16;
+
+        if (this.x < minX) this.x = minX;
+        if (this.x > maxX) this.x = maxX;
+        if (this.y < minY) this.y = minY;
+        if (this.y > maxY) this.y = maxY;
+      },
+
+      // Desenha um heroizinho articulado com capa, botas, escudo e espada longa
+      draw(context) {
+        if (!this.isDashing && this.invulnTimer > 0 && Math.floor(this.invulnTimer * 20) % 2 === 0) {
+          return;
+        }
+
+        const stride = this.isMoving ? Math.sin(this.walkCycle) * 4 : 0;
+        const bodyBob = this.isMoving ? Math.abs(Math.cos(this.walkCycle)) * 1.6 : 0;
+
+        // 1. Sombra no chão
+        context.save();
+        context.beginPath();
+        context.ellipse(this.x, this.y + 15, 14, 6.5, 0, 0, Math.PI * 2);
+        context.fillStyle = 'rgba(0, 0, 0, 0.5)';
+        context.fill();
+        context.restore();
+
+        // 2. Arco luminoso do corte da espada
+        if (this.isAttacking) {
+          const progress = 1 - (this.attackTimer / this.attackDuration);
+          const alpha = Math.max(0, 1 - progress * 0.82);
+
+          context.save();
+          context.translate(this.x, this.y);
+          context.rotate(this.angle);
+
+          context.beginPath();
+          context.moveTo(0, 0);
+          context.arc(0, 0, this.attackRange, -this.attackArc / 2, this.attackArc / 2);
+          context.closePath();
+          context.fillStyle = `rgba(56, 189, 248, ${alpha * 0.18})`;
+          context.fill();
+
+          context.beginPath();
+          context.arc(0, 0, this.attackRange, -this.attackArc / 2, this.attackArc / 2);
+          context.strokeStyle = `rgba(125, 211, 252, ${alpha})`;
+          context.lineWidth = 8 * (1 - progress * 0.35);
+          context.lineCap = 'round';
+          context.stroke();
+
+          context.restore();
+        }
+
+        // 3. Corpo do Heroizinho (orientado para this.angle)
+        context.save();
+        context.translate(this.x, this.y - bodyBob);
+        context.rotate(this.angle);
+
+        // Capa vermelha/carmesim esvoaçante atrás do herói
+        const capeWave = this.isMoving ? Math.sin(this.walkCycle * 1.2) * 3 : 0;
+        context.beginPath();
+        context.moveTo(-4, -9);
+        context.quadraticCurveTo(-21, capeWave - 6, -24, capeWave);
+        context.quadraticCurveTo(-21, capeWave + 6, -4, 9);
+        context.closePath();
+        context.fillStyle = '#dc2626';
+        context.fill();
+        context.strokeStyle = '#7f1d1d';
+        context.lineWidth = 1.5;
+        context.stroke();
+
+        // Botas / Pés alternando passo
+        context.fillStyle = '#334155';
+        context.beginPath();
+        context.ellipse(stride, -7, 5, 3.2, 0, 0, Math.PI * 2);
+        context.ellipse(-stride, 7, 5, 3.2, 0, 0, Math.PI * 2);
+        context.fill();
+
+        // Tronco / Túnica azul-aço
+        context.fillStyle = '#1d4ed8';
+        context.strokeStyle = '#93c5fd';
+        context.lineWidth = 1.8;
+        context.beginPath();
+        context.roundRect(-8, -10, 16, 20, 6);
+        context.fill();
+        context.stroke();
+
+        // Cinto dourado
+        context.fillStyle = '#facc15';
+        context.fillRect(-2, -9.5, 3.5, 19);
+
+        // Braço esquerdo + Escudo redondo com borda metálica
+        context.save();
+        context.translate(3, -12);
+        context.fillStyle = '#0284c7';
+        context.beginPath();
+        context.ellipse(2, -2, 7.5, 4, 0.25, 0, Math.PI * 2);
+        context.fill();
+        context.lineWidth = 2;
+        context.strokeStyle = '#e2e8f0';
+        context.stroke();
+        context.restore();
+
+        // Braço direito + Espada detalhada
+        let swordAngle = 0.55;
+        if (this.isAttacking) {
+          const progress = 1 - (this.attackTimer / this.attackDuration);
+          swordAngle = -this.attackArc / 2 + progress * this.attackArc;
+        }
+
+        context.save();
+        context.translate(4, 10);
+        context.rotate(swordAngle);
+
+        // Mão/luva
+        context.fillStyle = '#cbd5e1';
+        context.beginPath();
+        context.arc(2, 0, 4, 0, Math.PI * 2);
+        context.fill();
+
+        // Pomo e empunhadura
+        context.fillStyle = '#facc15';
+        context.beginPath();
+        context.arc(-3, 0, 2.5, 0, Math.PI * 2);
+        context.fill();
+        context.fillStyle = '#78350f';
+        context.fillRect(-1, -2, 7, 4);
+
+        // Guarda cruzada dourada
+        context.fillStyle = '#facc15';
+        context.fillRect(6, -6.5, 3, 13);
+
+        // Lâmina de aço com fio brillante e ponta afiada
+        context.beginPath();
+        context.moveTo(9, -3.5);
+        context.lineTo(34, -2.5);
+        context.lineTo(41, 0);
+        context.lineTo(34, 2.5);
+        context.lineTo(9, 3.5);
+        context.closePath();
+        context.fillStyle = '#f1f5f9';
+        context.fill();
+        context.strokeStyle = '#38bdf8';
+        context.lineWidth = 1.1;
+        context.stroke();
+
+        // Sulco central da lâmina
+        context.strokeStyle = '#94a3b8';
+        context.lineWidth = 1;
+        context.beginPath();
+        context.moveTo(11, 0);
+        context.lineTo(33, 0);
+        context.stroke();
+
+        context.restore();
+
+        // Cabeça do herói + Cabelo/Bandana e olhos
+        context.beginPath();
+        context.arc(1, 0, 9.5, 0, Math.PI * 2);
+        context.fillStyle = '#fed7aa';
+        context.fill();
+        context.lineWidth = 1.5;
+        context.strokeStyle = '#9a3412';
+        context.stroke();
+
+        // Cabelo castanho/dourado na parte traseira da cabeça
+        context.beginPath();
+        context.arc(0, 0, 9.8, Math.PI * 0.55, Math.PI * 1.45);
+        context.fillStyle = '#92400e';
+        context.fill();
+
+        // Bandana azul
+        context.strokeStyle = '#38bdf8';
+        context.lineWidth = 2.5;
+        context.beginPath();
+        context.arc(1, 0, 9.2, -0.8, 0.8);
+        context.stroke();
+
+        // Olhos expressivos apontando para frente
+        context.fillStyle = '#0f172a';
+        context.beginPath();
+        context.arc(6.5, -3.2, 1.5, 0, Math.PI * 2);
+        context.arc(6.5, 3.2, 1.5, 0, Math.PI * 2);
+        context.fill();
+
+        context.restore();
+      }
+    };
+
+    // =========================================================================
+    // 4. INIMIGOS, MINIONS E CHEFÃO (BOSS)
+    // =========================================================================
+    const enemies = [];
+
+    class Enemy {
+      constructor(x, y, type = 'slime', levelMultiplier = 1) {
+        this.x = x;
+        this.y = y;
+        this.type = type;
+
+        if (type === 'boss') {
+          this.name = 'Lorde Necromante';
+          this.radius = 28;
+          this.speed = 76 + Math.min(28, (levelMultiplier - 1) * 14);
+          this.hp = Math.round(420 * levelMultiplier);
+          this.maxHp = this.hp;
+          this.damage = 30;
+          this.coinReward = 85;
+          this.summonTimer = 3.2; // Invoca minions periodicamente
+        } else if (type === 'minion') {
+          this.radius = 11;
+          this.speed = 148 + Math.random() * 25;
+          this.hp = Math.round(35 * levelMultiplier);
+          this.maxHp = this.hp;
+          this.damage = 12;
+          this.coinReward = 6;
+        } else if (type === 'skeleton') {
+          this.radius = 16;
+          this.speed = (128 + Math.random() * 25) * Math.min(1.35, 1 + (levelMultiplier - 1) * 0.06);
+          this.hp = Math.round(95 * levelMultiplier);
+          this.maxHp = this.hp;
+          this.damage = 22;
+          this.coinReward = 18;
+        } else {
+          this.radius = 15;
+          this.speed = (100 + Math.random() * 30) * Math.min(1.35, 1 + (levelMultiplier - 1) * 0.06);
+          this.hp = Math.round(65 * levelMultiplier);
+          this.maxHp = this.hp;
+          this.damage = 18;
+          this.coinReward = 12;
+        }
+
+        this.knockbackVx = 0;
+        this.knockbackVy = 0;
+        this.hitFlashTimer = 0;
+        this.animPhase = Math.random() * Math.PI * 2;
+      }
+
+      update(dt) {
+        this.animPhase += dt * 6;
+
+        const angleToPlayer = Math.atan2(player.y - this.y, player.x - this.x);
+        this.x += Math.cos(angleToPlayer) * this.speed * dt;
+        this.y += Math.sin(angleToPlayer) * this.speed * dt;
+
+        // Habilidade especial do Chefão: invocar minions para ajudar
+        if (this.type === 'boss') {
+          this.summonTimer -= dt;
+          if (this.summonTimer <= 0) {
+            this.summonTimer = 5.5;
+            this.summonMinions(2);
+          }
+        }
+
+        // Separação entre inimigos
+        for (const other of enemies) {
+          if (other === this) continue;
+          const dx = this.x - other.x;
+          const dy = this.y - other.y;
+          const dist = Math.hypot(dx, dy);
+          const minDist = this.radius + other.radius + 4;
+
+          if (dist > 0 && dist < minDist) {
+            const push = (minDist - dist) * 4 * dt;
+            this.x += (dx / dist) * push;
+            this.y += (dy / dist) * push;
+          }
+        }
+
+        // Knockback
+        this.x += this.knockbackVx * dt;
+        this.y += this.knockbackVy * dt;
+
+        const damping = Math.pow(0.0008, dt);
+        this.knockbackVx *= damping;
+        this.knockbackVy *= damping;
+
+        if (this.hitFlashTimer > 0) {
+          this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
+        }
+
+        // Colisão física com o herói
+        const distToPlayer = Math.hypot(player.x - this.x, player.y - this.y);
+        if (distToPlayer < this.radius + player.radius) {
+          player.takeDamage(this.damage, this.x, this.y);
+        }
+      }
+
+      summonMinions(count) {
+        const levelMult = 1 + (gameState.difficultyLevel - 1) * 0.15;
+        for (let i = 0; i < count; i++) {
+          const offsetAngle = (Math.PI * 2 * i) / count + Math.random() * 0.5;
+          const mx = Math.max(30, Math.min(canvas.width - 30, this.x + Math.cos(offsetAngle) * 46));
+          const my = Math.max(30, Math.min(canvas.height - 30, this.y + Math.sin(offsetAngle) * 46));
+
+          enemies.push(new Enemy(mx, my, 'minion', levelMult));
+          spawnParticles(mx, my, 10, ['#c084fc', '#f97316', '#ffffff'], 40, 140, 0.2, 0.45);
+        }
+      }
+
+      takeDamage(amount, attackerX, attackerY, knockbackForce) {
+        this.hp -= amount;
+        this.hitFlashTimer = 0.1;
+
+        const pushAngle = Math.atan2(this.y - attackerY, this.x - attackerX);
+        this.knockbackVx = Math.cos(pushAngle) * knockbackForce;
+        this.knockbackVy = Math.sin(pushAngle) * knockbackForce;
+
+        spawnParticles(this.x, this.y, 7, ['#38bdf8', '#f8fafc', '#fde047'], 80, 220, 0.15, 0.35);
+        triggerScreenShake(this.type === 'boss' ? 7 : 5, 0.11);
+      }
+
+      draw(context) {
+        // Sombra no chão
+        context.save();
+        context.beginPath();
+        context.ellipse(this.x, this.y + this.radius, this.radius * 0.95, this.radius * 0.42, 0, 0, Math.PI * 2);
+        context.fillStyle = 'rgba(0, 0, 0, 0.48)';
+        context.fill();
+        context.restore();
+
+        const lookAngle = Math.atan2(player.y - this.y, player.x - this.x);
+
+        if (this.type === 'boss') {
+          // Aura sombria pulsante do Chefão
+          const auraPulse = Math.sin(this.animPhase) * 4;
+          context.save();
+          context.beginPath();
+          context.arc(this.x, this.y, this.radius + 10 + auraPulse, 0, Math.PI * 2);
+          context.fillStyle = 'rgba(147, 51, 234, 0.22)';
+          context.fill();
+
+          context.translate(this.x, this.y);
+          context.rotate(lookAngle);
+
+          // Manto escuro e ombreiras com espinhos
+          context.fillStyle = this.hitFlashTimer > 0 ? '#ffffff' : '#3b0764';
+          context.beginPath();
+          context.arc(0, 0, this.radius, 0, Math.PI * 2);
+          context.fill();
+          context.lineWidth = 3.5;
+          context.strokeStyle = this.hitFlashTimer > 0 ? '#38bdf8' : '#c084fc';
+          context.stroke();
+
+          // Ombreiras
+          context.fillStyle = '#581c87';
+          context.beginPath();
+          context.arc(-2, -20, 9, 0, Math.PI * 2);
+          context.arc(-2, 20, 9, 0, Math.PI * 2);
+          context.fill();
+
+          // Crânio / Elmo com coroa dourada
+          context.fillStyle = this.hitFlashTimer > 0 ? '#ffffff' : '#e2e8f0';
+          context.beginPath();
+          context.arc(4, 0, 14, 0, Math.PI * 2);
+          context.fill();
+
+          // Coroa
+          context.fillStyle = '#facc15';
+          context.beginPath();
+          context.moveTo(-4, -10);
+          context.lineTo(-10, -16);
+          context.lineTo(-2, -6);
+          context.lineTo(-10, 0);
+          context.lineTo(-2, 6);
+          context.lineTo(-10, 16);
+          context.lineTo(-4, 10);
+          context.closePath();
+          context.fill();
+
+          // Olhos flamejantes
+          context.fillStyle = '#f97316';
+          context.beginPath();
+          context.arc(11, -5, 3.2, 0, Math.PI * 2);
+          context.arc(11, 5, 3.2, 0, Math.PI * 2);
+          context.fill();
+
+          context.restore();
+        } else if (this.type === 'minion') {
+          // Minion ágil laranja/sombrio
+          context.save();
+          context.translate(this.x, this.y);
+          context.rotate(lookAngle);
+
+          context.beginPath();
+          context.arc(0, 0, this.radius, 0, Math.PI * 2);
+          context.fillStyle = this.hitFlashTimer > 0 ? '#ffffff' : '#f97316';
+          context.fill();
+          context.lineWidth = 2;
+          context.strokeStyle = '#7c2d12';
+          context.stroke();
+
+          context.fillStyle = '#fef08a';
+          context.beginPath();
+          context.arc(4, -3, 1.8, 0, Math.PI * 2);
+          context.arc(4, 3, 1.8, 0, Math.PI * 2);
+          context.fill();
+          context.restore();
+        } else if (this.type === 'skeleton') {
+          // Esqueleto
+          context.save();
+          context.translate(this.x, this.y);
+          context.rotate(lookAngle);
+
+          context.beginPath();
+          context.arc(0, 0, this.radius, 0, Math.PI * 2);
+          context.fillStyle = this.hitFlashTimer > 0 ? '#ffffff' : '#e2e8f0';
+          context.fill();
+          context.lineWidth = 2.5;
+          context.strokeStyle = this.hitFlashTimer > 0 ? '#38bdf8' : '#7e22ce';
+          context.stroke();
+
+          context.fillStyle = '#ef4444';
+          context.beginPath();
+          context.arc(6, -5, 2.5, 0, Math.PI * 2);
+          context.arc(6, 5, 2.5, 0, Math.PI * 2);
+          context.fill();
+
+          context.restore();
+        } else {
+          // Slime pulsante
+          const pulse = Math.sin(this.animPhase) * 2;
+          context.save();
+          context.translate(this.x, this.y);
+
+          context.beginPath();
+          context.ellipse(0, 0, this.radius + pulse, this.radius - pulse * 0.7, 0, 0, Math.PI * 2);
+          context.fillStyle = this.hitFlashTimer > 0 ? '#ffffff' : '#dc2626';
+          context.fill();
+          context.lineWidth = 2.5;
+          context.strokeStyle = this.hitFlashTimer > 0 ? '#38bdf8' : '#7f1d1d';
+          context.stroke();
+
+          const eyeOffsetX = Math.cos(lookAngle) * 4;
+          const eyeOffsetY = Math.sin(lookAngle) * 4;
+
+          context.fillStyle = '#fef08a';
+          context.beginPath();
+          context.arc(eyeOffsetX - 3.5, eyeOffsetY - 2, 2.3, 0, Math.PI * 2);
+          context.arc(eyeOffsetX + 3.5, eyeOffsetY - 2, 2.3, 0, Math.PI * 2);
+          context.fill();
+
+          context.restore();
+        }
+
+        // Barra de vida individual para inimigos comuns feridos (o chefão ganha barra grande no topo)
+        if (this.type !== 'boss' && this.hp < this.maxHp && this.hp > 0) {
+          const barWidth = 28;
+          const barHeight = 4;
+          const barX = this.x - barWidth / 2;
+          const barY = this.y - this.radius - 10;
+
+          context.fillStyle = 'rgba(15, 23, 42, 0.85)';
+          context.fillRect(barX, barY, barWidth, barHeight);
+
+          context.fillStyle = '#f87171';
+          context.fillRect(barX, barY, barWidth * (this.hp / this.maxHp), barHeight);
+        }
+      }
+    }
+
+    function getEdgeSpawnPosition(margin = 20) {
+      const side = Math.floor(Math.random() * 4);
+      if (side === 0) return { x: Math.random() * canvas.width, y: -margin };
+      if (side === 1) return { x: canvas.width + margin, y: Math.random() * canvas.height };
+      if (side === 2) return { x: Math.random() * canvas.width, y: canvas.height + margin };
+      return { x: -margin, y: Math.random() * canvas.height };
+    }
+
+    function spawnEnemy() {
+      const pos = getEdgeSpawnPosition(20);
+      const type = gameState.difficultyLevel >= 2 && Math.random() < 0.38 ? 'skeleton' : 'slime';
+      const levelMultiplier = 1 + (gameState.difficultyLevel - 1) * 0.16;
+      enemies.push(new Enemy(pos.x, pos.y, type, levelMultiplier));
+    }
+
+    function spawnBossWave() {
+      const hasActiveBoss = enemies.some((e) => e.type === 'boss');
+      if (hasActiveBoss) return;
+
+      const pos = getEdgeSpawnPosition(30);
+      const levelMultiplier = 1 + (gameState.difficultyLevel - 1) * 0.25;
+      const boss = new Enemy(pos.x, pos.y, 'boss', levelMultiplier);
+      enemies.push(boss);
+
+      // Já entra acompanhado de 3 minions
+      boss.summonMinions(3);
+
+      triggerScreenShake(12, 0.35);
+      showBanner(`NÍVEL ${gameState.difficultyLevel}: O LORDE NECROMANTE SURGIU!`, 3.0);
+    }
+
+    // =========================================================================
+    // 5. LOJA, CENÁRIO, MINIMAPA E HUD
+    // =========================================================================
+    function buyUpgrade(upgrade) {
+      if (upgrade.id === 'heal' && player.hp >= player.maxHp) {
+        setShopFeedback('Sua vida já está cheia!');
+        return;
+      }
+
+      if (gameState.coins < upgrade.cost) {
+        setShopFeedback(`Faltam ${upgrade.cost - gameState.coins} moedas para ${upgrade.name}.`);
+        return;
+      }
+
+      gameState.coins -= upgrade.cost;
+
+      if (upgrade.id === 'heal') {
+        player.hp = Math.min(player.maxHp, player.hp + 40);
+      } else if (upgrade.id === 'sword') {
+        player.attackDamage += 15;
+      } else if (upgrade.id === 'mana') {
+        player.maxMana += 25;
+        player.mana = Math.min(player.maxMana, player.mana + 25);
+        player.manaRegen += 4;
+      } else if (upgrade.id === 'nova') {
+        player.specialRadius += 28;
+        player.specialDamage += 20;
+        player.dashCooldownTime = Math.max(0.55, player.dashCooldownTime - 0.15);
+      }
+
+      setShopFeedback(`Comprado: ${upgrade.name}!`);
+      spawnParticles(player.x, player.y, 16, ['#facc15', '#38bdf8', '#c084fc'], 60, 190, 0.25, 0.55);
+      updateTopHud();
+    }
+
+    function updateTopHud() {
+      hudStats.textContent = `Nível: ${gameState.difficultyLevel} | Abates: ${gameState.kills} | Moedas: ${gameState.coins}`;
+    }
+
+    function drawDungeonFloor(context, timeSec) {
+      const tileSize = 48;
+
+      for (let row = 0; row < Math.ceil(canvas.height / tileSize); row++) {
+        for (let col = 0; col < Math.ceil(canvas.width / tileSize); col++) {
+          const x = col * tileSize;
+          const y = row * tileSize;
+          const checker = (row + col) % 2 === 0;
+
+          context.fillStyle = checker ? '#141925' : '#10141e';
+          context.fillRect(x, y, tileSize, tileSize);
+
+          context.strokeStyle = '#1d2536';
+          context.lineWidth = 1;
+          context.strokeRect(x + 0.5, y + 0.5, tileSize - 1, tileSize - 1);
+
+          // Pequenos detalhes de pedra em alguns ladrilhos para dar textura ao fundo
+          if ((row * 7 + col * 13) % 5 === 0) {
+            context.fillStyle = 'rgba(255, 255, 255, 0.02)';
+            context.fillRect(x + 10, y + 12, 14, 8);
+          }
+        }
+      }
+
+      // Círculo rúnico sutil no centro da arena
+      context.save();
+      context.strokeStyle = 'rgba(56, 189, 248, 0.08)';
+      context.lineWidth = 2;
+      context.beginPath();
+      context.arc(canvas.width / 2, canvas.height / 2, 110, 0, Math.PI * 2);
+      context.stroke();
+      context.beginPath();
+      context.arc(canvas.width / 2, canvas.height / 2, 74, 0, Math.PI * 2);
+      context.stroke();
+      context.restore();
+
+      // Paredes externas da masmorra
+      context.strokeStyle = '#334155';
+      context.lineWidth = 10;
+      context.strokeRect(5, 5, canvas.width - 10, canvas.height - 10);
+
+      // Braseiros / tochas nos 4 cantos
+      const torches = [
+        { x: 34, y: 34 },
+        { x: canvas.width - 34, y: 34 },
+        { x: 34, y: canvas.height - 34 },
+        { x: canvas.width - 34, y: canvas.height - 34 }
+      ];
+
+      for (let i = 0; i < torches.length; i++) {
+        const t = torches[i];
+        const flicker = Math.sin(timeSec * 11 + i * 2) * 3;
+
+        const glow = context.createRadialGradient(t.x, t.y, 4, t.x, t.y, 82 + flicker);
+        glow.addColorStop(0, 'rgba(251, 146, 60, 0.28)');
+        glow.addColorStop(1, 'rgba(251, 146, 60, 0)');
+        context.fillStyle = glow;
+        context.beginPath();
+        context.arc(t.x, t.y, 86 + flicker, 0, Math.PI * 2);
+        context.fill();
+
+        context.fillStyle = '#475569';
+        context.beginPath();
+        context.arc(t.x, t.y, 8, 0, Math.PI * 2);
+        context.fill();
+
+        context.fillStyle = '#fb923c';
+        context.beginPath();
+        context.arc(t.x, t.y, 5 + flicker * 0.25, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
+
+    function drawLighting(context) {
+      const gradient = context.createRadialGradient(
+        player.x, player.y, 95,
+        player.x, player.y, 440
+      );
+      gradient.addColorStop(0, 'rgba(8, 10, 15, 0)');
+      gradient.addColorStop(1, 'rgba(8, 10, 15, 0.76)');
+
+      context.fillStyle = gradient;
+      context.fillRect(0, 0, canvas.width, canvas.height);
+    }
+
+    function drawStatusBars(context) {
+      const x = 18;
+      const y = 18;
+      const width = 210;
+
+      // 1. Barra de HP
+      context.fillStyle = 'rgba(15, 23, 42, 0.88)';
+      context.fillRect(x, y, width, 16);
+
+      const hpRatio = player.hp / player.maxHp;
+      context.fillStyle = hpRatio > 0.35 ? '#22c55e' : '#ef4444';
+      context.fillRect(x + 2, y + 2, (width - 4) * hpRatio, 12);
+
+      context.strokeStyle = '#334155';
+      context.lineWidth = 1.5;
+      context.strokeRect(x, y, width, 16);
+
+      context.fillStyle = '#f8fafc';
+      context.font = 'bold 11px system-ui, sans-serif';
+      context.fillText(`HP ${player.hp}/${player.maxHp}`, x + 8, y + 12);
+
+      // 2. Barra de Magia (MP)
+      const mpY = y + 22;
+      context.fillStyle = 'rgba(15, 23, 42, 0.88)';
+      context.fillRect(x, mpY, width, 14);
+
+      const mpRatio = player.mana / player.maxMana;
+      const canCast = player.mana >= player.specialCost;
+      context.fillStyle = canCast ? '#a855f7' : '#6b21a8';
+      context.fillRect(x + 2, mpY + 2, (width - 4) * mpRatio, 10);
+
+      context.strokeStyle = canCast ? '#d8b4fe' : '#334155';
+      context.lineWidth = 1.2;
+      context.strokeRect(x, mpY, width, 14);
+
+      context.fillStyle = '#f8fafc';
+      context.font = 'bold 10px system-ui, sans-serif';
+      context.fillText(
+        `MP ${Math.floor(player.mana)}/${player.maxMana} · Poder [E] (${player.specialCost})`,
+        x + 8,
+        mpY + 10.5
+      );
+
+      // 3. Barra de recarga do Dash [Q]
+      const dashY = mpY + 19;
+      context.fillStyle = 'rgba(15, 23, 42, 0.88)';
+      context.fillRect(x, dashY, 130, 11);
+
+      const dashReadyRatio = 1 - Math.min(1, player.dashCooldown / player.dashCooldownTime);
+      context.fillStyle = dashReadyRatio >= 1 ? '#38bdf8' : '#0369a1';
+      context.fillRect(x + 1.5, dashY + 1.5, (130 - 3) * dashReadyRatio, 8);
+
+      context.strokeStyle = '#334155';
+      context.lineWidth = 1;
+      context.strokeRect(x, dashY, 130, 11);
+
+      context.fillStyle = '#e2e8f0';
+      context.font = 'bold 9px system-ui, sans-serif';
+      context.fillText(dashReadyRatio >= 1 ? 'DASH [Q] PRONTO' : 'DASH [Q]...', x + 6, dashY + 8.5);
+    }
+
+    function drawBossHealthBar(context) {
+      const boss = enemies.find((e) => e.type === 'boss');
+      if (!boss) return;
+
+      const barW = 340;
+      const barH = 16;
+      const barX = (canvas.width - barW) / 2;
+      const barY = 20;
+
+      context.textAlign = 'center';
+      context.fillStyle = '#e9d5ff';
+      context.font = 'bold 12px system-ui, sans-serif';
+      context.fillText(`${boss.name.toUpperCase()} (NÍVEL ${gameState.difficultyLevel})`, canvas.width / 2, barY - 4);
+
+      context.fillStyle = 'rgba(15, 23, 42, 0.9)';
+      context.fillRect(barX, barY, barW, barH);
+
+      const ratio = Math.max(0, boss.hp / boss.maxHp);
+      context.fillStyle = '#9333ea';
+      context.fillRect(barX + 2, barY + 2, (barW - 4) * ratio, barH - 4);
+
+      context.strokeStyle = '#d8b4fe';
+      context.lineWidth = 1.5;
+      context.strokeRect(barX, barY, barW, barH);
+
+      context.fillStyle = '#ffffff';
+      context.font = 'bold 10px system-ui, sans-serif';
+      context.fillText(`${Math.max(0, boss.hp)} / ${boss.maxHp}`, canvas.width / 2, barY + 11.5);
+      context.textAlign = 'left';
+    }
+
+    // Minimapa / Radar da Arena no canto superior direito
+    function drawMinimap(context) {
+      const mapW = 148;
+      const mapH = 111; // Proporcional a 800x600
+      const mapX = canvas.width - mapW - 16;
+      const mapY = 16;
+      const scaleX = mapW / canvas.width;
+      const scaleY = mapH / canvas.height;
+
+      context.save();
+
+      // Fundo do minimapa
+      context.fillStyle = 'rgba(10, 14, 23, 0.86)';
+      context.fillRect(mapX, mapY, mapW, mapH);
+
+      // Grid interno sutil
+      context.strokeStyle = 'rgba(51, 65, 85, 0.45)';
+      context.lineWidth = 1;
+      context.strokeRect(mapX + mapW * 0.25, mapY + mapH * 0.25, mapW * 0.5, mapH * 0.5);
+
+      // Borda do minimapa
+      context.strokeStyle = '#38bdf8';
+      context.lineWidth = 1.5;
+      context.strokeRect(mapX, mapY, mapW, mapH);
+
+      // Cristais de cura (pontos verdes)
+      context.fillStyle = '#4ade80';
+      for (const crystal of healCrystals) {
+        const cx = mapX + crystal.x * scaleX;
+        const cy = mapY + crystal.y * scaleY;
+        context.fillRect(cx - 1.5, cy - 1.5, 3, 3);
+      }
+
+      // Inimigos no minimapa
+      for (const enemy of enemies) {
+        const ex = Math.max(mapX + 2, Math.min(mapX + mapW - 2, mapX + enemy.x * scaleX));
+        const ey = Math.max(mapY + 2, Math.min(mapY + mapH - 2, mapY + enemy.y * scaleY));
+
+        if (enemy.type === 'boss') {
+          context.fillStyle = '#c084fc';
+          context.beginPath();
+          context.arc(ex, ey, 4.5, 0, Math.PI * 2);
+          context.fill();
+        } else if (enemy.type === 'minion') {
+          context.fillStyle = '#fb923c';
+          context.beginPath();
+          context.arc(ex, ey, 2, 0, Math.PI * 2);
+          context.fill();
+        } else {
+          context.fillStyle = '#ef4444';
+          context.beginPath();
+          context.arc(ex, ey, 2.5, 0, Math.PI * 2);
+          context.fill();
+        }
+      }
+
+      // Herói no minimapa (ponto ciano com tracinho de direção)
+      const px = mapX + player.x * scaleX;
+      const py = mapY + player.y * scaleY;
+
+      context.strokeStyle = '#38bdf8';
+      context.lineWidth = 1.5;
+      context.beginPath();
+      context.moveTo(px, py);
+      context.lineTo(px + Math.cos(player.angle) * 7, py + Math.sin(player.angle) * 7);
+      context.stroke();
+
+      context.fillStyle = '#f8fafc';
+      context.beginPath();
+      context.arc(px, py, 3, 0, Math.PI * 2);
+      context.fill();
+
+      // Legenda discreta abaixo do minimapa
+      context.fillStyle = '#94a3b8';
+      context.font = 'bold 9.5px system-ui, sans-serif';
+      context.fillText('MINIMAPA', mapX + 4, mapY + mapH + 12);
+
+      context.restore();
+    }
+
+    function drawBanner(context) {
+      if (gameState.bannerTimer <= 0 || !gameState.bannerText) return;
+
+      const alpha = Math.min(1, gameState.bannerTimer * 1.5);
+      context.save();
+      context.textAlign = 'center';
+      context.fillStyle = `rgba(15, 23, 42, ${alpha * 0.85})`;
+      context.fillRect(canvas.width / 2 - 235, 64, 470, 32);
+
+      context.strokeStyle = `rgba(192, 132, 252, ${alpha})`;
+      context.lineWidth = 1.5;
+      context.strokeRect(canvas.width / 2 - 235, 64, 470, 32);
+
+      context.fillStyle = `rgba(243, 232, 255, ${alpha})`;
+      context.font = 'bold 13px system-ui, sans-serif';
+      context.fillText(gameState.bannerText, canvas.width / 2, 85);
+      context.restore();
+    }
+
+    function drawShopModal(context) {
+      gameState.shopButtons = [];
+
+      context.fillStyle = 'rgba(8, 10, 15, 0.85)';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+
+      const panelW = 600;
+      const panelH = 400;
+      const panelX = (canvas.width - panelW) / 2;
+      const panelY = (canvas.height - panelH) / 2;
+
+      context.fillStyle = '#141925';
+      context.fillRect(panelX, panelY, panelW, panelH);
+      context.strokeStyle = '#38bdf8';
+      context.lineWidth = 2;
+      context.strokeRect(panelX, panelY, panelW, panelH);
+
+      context.textAlign = 'center';
+      context.fillStyle = '#f8fafc';
+      context.font = 'bold 24px system-ui, sans-serif';
+      context.fillText('LOJA DA CRIPTA', canvas.width / 2, panelY + 38);
+
+      context.fillStyle = '#facc15';
+      context.font = 'bold 16px system-ui, sans-serif';
+      context.fillText(`Moedas disponíveis: ${gameState.coins}`, canvas.width / 2, panelY + 66);
+
+      const cardW = 260;
+      const cardH = 114;
+      const gapX = 24;
+      const gapY = 18;
+      const startX = panelX + (panelW - (cardW * 2 + gapX)) / 2;
+      const startY = panelY + 86;
+
+      shopUpgrades.forEach((upg, index) => {
+        const col = index % 2;
+        const row = Math.floor(index / 2);
+        const bx = startX + col * (cardW + gapX);
+        const by = startY + row * (cardH + gapY);
+        const canAfford = gameState.coins >= upg.cost;
+
+        context.fillStyle = canAfford ? '#1e293b' : '#161d2b';
+        context.fillRect(bx, by, cardW, cardH);
+        context.strokeStyle = canAfford ? '#38bdf8' : '#334155';
+        context.lineWidth = 1.5;
+        context.strokeRect(bx, by, cardW, cardH);
+
+        context.textAlign = 'left';
+        context.fillStyle = '#f8fafc';
+        context.font = 'bold 14px system-ui, sans-serif';
+        context.fillText(`[${upg.keyHint}] ${upg.name}`, bx + 12, by + 24);
+
+        context.fillStyle = '#cbd5e1';
+        context.font = '12px system-ui, sans-serif';
+        context.fillText(upg.desc, bx + 12, by + 50);
+
+        context.fillStyle = canAfford ? '#4ade80' : '#94a3b8';
+        context.font = 'bold 13px system-ui, sans-serif';
+        context.fillText(`Custo: ${upg.cost} moedas`, bx + 12, by + 94);
+
+        gameState.shopButtons.push({
+          x: bx,
+          y: by,
+          w: cardW,
+          h: cardH,
+          upgrade: upg
+        });
+      });
+
+      context.textAlign = 'center';
+      if (gameState.shopFeedback) {
+        context.fillStyle = '#38bdf8';
+        context.font = 'bold 13px system-ui, sans-serif';
+        context.fillText(gameState.shopFeedback, canvas.width / 2, panelY + panelH - 42);
+      }
+
+      context.fillStyle = '#94a3b8';
+      context.font = '13px system-ui, sans-serif';
+      context.fillText('Clique ou aperte 1–4 para comprar · Pressione B ou Esc para fechar', canvas.width / 2, panelY + panelH - 16);
+      context.textAlign = 'left';
+    }
+
+    function drawGameOver(context) {
+      context.fillStyle = 'rgba(8, 10, 15, 0.84)';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+
+      context.textAlign = 'center';
+      context.fillStyle = '#f87171';
+      context.font = 'bold 42px system-ui, sans-serif';
+      context.fillText('GAME OVER', canvas.width / 2, canvas.height / 2 - 46);
+
+      context.fillStyle = '#e2e8f0';
+      context.font = '17px system-ui, sans-serif';
+      context.fillText(
+        `Nível ${gameState.difficultyLevel} · Abates: ${gameState.kills} · Chefes: ${gameState.bossesDefeated}`,
+        canvas.width / 2,
+        canvas.height / 2 - 6
+      );
+
+      const btnW = 190;
+      const btnH = 42;
+      const btnX = canvas.width / 2 - btnW / 2;
+      const btnY = canvas.height / 2 + 24;
+
+      context.fillStyle = '#2563eb';
+      context.fillRect(btnX, btnY, btnW, btnH);
+      context.strokeStyle = '#93c5fd';
+      context.lineWidth = 1.5;
+      context.strokeRect(btnX, btnY, btnW, btnH);
+
+      context.fillStyle = '#ffffff';
+      context.font = 'bold 15px system-ui, sans-serif';
+      context.fillText('Jogar Novamente (R)', canvas.width / 2, btnY + 26);
+
+      gameState.retryButton = { x: btnX, y: btnY, w: btnW, h: btnH };
+      context.textAlign = 'left';
+    }
+
+    function resetGame() {
+      enemies.length = 0;
+      particles.length = 0;
+      healCrystals.length = 0;
+      gameState.shockwaves.length = 0;
+      gameState.dashGhosts.length = 0;
+      gameState.kills = 0;
+      gameState.coins = 0;
+      gameState.difficultyLevel = 1;
+      gameState.nextBossKillTarget = 12;
+      gameState.bossesDefeated = 0;
+      gameState.isGameOver = false;
+      gameState.isShopOpen = false;
+      gameState.spawnTimer = 0;
+      gameState.spawnInterval = 1.7;
+      gameState.shakeTimer = 0;
+      gameState.shakeIntensity = 0;
+      gameState.bannerText = '';
+      gameState.bannerTimer = 0;
+      gameState.retryButton = null;
+      gameState.shopFeedback = '';
+      gameState.shopFeedbackTimer = 0;
+      player.reset();
+      updateTopHud();
+      spawnEnemy();
+    }
+
+    // =========================================================================
+    // 6. LOOP PRINCIPAL
+    // =========================================================================
+    let lastTime = performance.now();
+    spawnEnemy();
+
+    function update(dt) {
+      if (gameState.shakeTimer > 0) {
+        gameState.shakeTimer = Math.max(0, gameState.shakeTimer - dt);
+        if (gameState.shakeTimer === 0) {
+          gameState.shakeIntensity = 0;
+        }
+      }
+
+      if (gameState.bannerTimer > 0) {
+        gameState.bannerTimer = Math.max(0, gameState.bannerTimer - dt);
+      }
+
+      if (gameState.shopFeedbackTimer > 0) {
+        gameState.shopFeedbackTimer = Math.max(0, gameState.shopFeedbackTimer - dt);
+        if (gameState.shopFeedbackTimer === 0) {
+          gameState.shopFeedback = '';
+        }
+      }
+
+      if (gameState.isGameOver || gameState.isShopOpen) return;
+
+      player.update(dt);
+
+      // Surgimento contínuo de inimigos comuns
+      gameState.spawnTimer += dt;
+      if (gameState.spawnTimer >= gameState.spawnInterval) {
+        gameState.spawnTimer = 0;
+        spawnEnemy();
+        gameState.spawnInterval = Math.max(0.65, 1.7 - gameState.difficultyLevel * 0.12);
+      }
+
+      // Atualiza inimigos, chefão e recompensas
+      for (let i = enemies.length - 1; i >= 0; i--) {
+        const enemy = enemies[i];
+        enemy.update(dt);
+
+        if (enemy.hp <= 0) {
+          gameState.kills += 1;
+          gameState.coins += enemy.coinReward;
+          player.mana = Math.min(player.maxMana, player.mana + (enemy.type === 'boss' ? 40 : 10));
+
+          if (enemy.type === 'boss') {
+            gameState.bossesDefeated += 1;
+            showBanner(`CHEFÃO DERROTADO! +${enemy.coinReward} MOEDAS`, 2.6);
+            spawnParticles(enemy.x, enemy.y, 38, ['#c084fc', '#facc15', '#38bdf8', '#ffffff'], 90, 320, 0.35, 0.85);
+            healCrystals.push(new HealCrystal(enemy.x, enemy.y, 40));
+          } else {
+            spawnParticles(enemy.x, enemy.y, 14, ['#ef4444', '#f97316', '#fde047', '#ffffff'], 70, 240, 0.25, 0.6);
+            if (Math.random() < 0.3) {
+              healCrystals.push(new HealCrystal(enemy.x, enemy.y, 22));
+            }
+          }
+
+          spawnParticles(enemy.x, enemy.y, 8, ['#facc15', '#fef08a'], 50, 160, 0.25, 0.55);
+          enemies.splice(i, 1);
+
+          // Sobe o nível de dificuldade e invoca o chefão + minions ao atingir a meta de abates
+          if (gameState.kills >= gameState.nextBossKillTarget) {
+            gameState.difficultyLevel += 1;
+            gameState.nextBossKillTarget += 12;
+            spawnBossWave();
+          }
+        }
+      }
+
+      for (let i = gameState.dashGhosts.length - 1; i >= 0; i--) {
+        const ghost = gameState.dashGhosts[i];
+        ghost.update(dt);
+        if (ghost.life <= 0) {
+          gameState.dashGhosts.splice(i, 1);
+        }
+      }
+
+      for (let i = gameState.shockwaves.length - 1; i >= 0; i--) {
+        const sw = gameState.shockwaves[i];
+        sw.update(dt);
+        if (sw.life <= 0) {
+          gameState.shockwaves.splice(i, 1);
+        }
+      }
+
+      for (let i = healCrystals.length - 1; i >= 0; i--) {
+        const crystal = healCrystals[i];
+        crystal.update(dt);
+        if (crystal.isExpired()) {
+          healCrystals.splice(i, 1);
+        }
+      }
+
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const particle = particles[i];
+        particle.update(dt);
+        if (particle.life <= 0) {
+          particles.splice(i, 1);
+        }
+      }
+
+      updateTopHud();
+    }
+
+    function draw(timeSec) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      ctx.save();
+
+      if (gameState.shakeTimer > 0 && gameState.shakeIntensity > 0) {
+        const offsetX = (Math.random() * 2 - 1) * gameState.shakeIntensity;
+        const offsetY = (Math.random() * 2 - 1) * gameState.shakeIntensity;
+        ctx.translate(offsetX, offsetY);
+      }
+
+      drawDungeonFloor(ctx, timeSec);
+
+      for (const crystal of healCrystals) {
+        crystal.draw(ctx);
+      }
+
+      for (const ghost of gameState.dashGhosts) {
+        ghost.draw(ctx);
+      }
+
+      for (const enemy of enemies) {
+        enemy.draw(ctx);
+      }
+
+      player.draw(ctx);
+
+      for (const sw of gameState.shockwaves) {
+        sw.draw(ctx);
+      }
+
+      for (const particle of particles) {
+        particle.draw(ctx);
+      }
+
+      drawLighting(ctx);
+      ctx.restore();
+
+      // HUD fixo
+      drawStatusBars(ctx);
+      drawBossHealthBar(ctx);
+      drawMinimap(ctx);
+      drawBanner(ctx);
+
+      if (gameState.isShopOpen) {
+        drawShopModal(ctx);
+      } else if (gameState.isGameOver) {
+        drawGameOver(ctx);
+      }
+    }
+
+    function gameLoop(currentTime) {
+      const timeSec = currentTime / 1000;
+      const rawDt = (currentTime - lastTime) / 1000;
+      const dt = Math.min(Math.max(rawDt, 0), 0.05);
+      lastTime = currentTime;
+
+      update(dt);
+      draw(timeSec);
+
+      requestAnimationFrame(gameLoop);
+    }
+
+    requestAnimationFrame(gameLoop);
+  </script>
+</body>
+</html>
